@@ -95,7 +95,7 @@ Normalisation is a robust z-score, `z = (x − median) / σ`, clipped to [−5, 
 
 ### 6.3 Attention gate
 
-The gate decides whether the user is looking at the presentation. On a 13–14 inch laptop viewed from about 50 cm, the screen spans roughly ±16° horizontally (`atan(14.5/50)`) and ±10° vertically (`atan(9/50)`). Adding about 3° for head-pose estimation noise gives the default gate of ±19° yaw and ±13° pitch around the calibrated baseline. Gaze direction is estimated as head angle plus an eye-in-head term, `gazeYaw = (headYaw − base) + 60° × (irisX − baseIrisX)` and likewise for pitch with 45°; these gains are heuristics (an iris shift of a tenth of the eye width corresponds to about 6°) and are exposed in the config. A frame is *on-screen* when both gaze angles are inside the gate. To avoid flicker, the gate state changes only after the new state has held for 300 ms. A missing face counts as off-screen.
+The gate decides whether the user is looking at the presentation. On a 13–14 inch laptop viewed from about 50 cm, the screen spans roughly ±16° horizontally (`atan(14.5/50)`) and ±10° vertically (`atan(9/50)`). Adding about 3° for head-pose estimation noise gives the default gate of ±19° yaw and ±13° pitch around the calibrated baseline. Horizontal gaze is estimated as head angle plus an eye-in-head term, `gazeYaw = (headYaw − base) + 60° × (irisX − baseIrisX)`, where head yaw is re-signed from the nose-tip position so that both terms are positive toward the image's right edge. Vertically, the sign conventions of the head matrix and the iris-to-lid ratio cannot be aligned as reliably, so the gate uses whichever of `headPitch − base` and `45° × (irisY − baseIrisY)` has the larger magnitude. These gains are heuristics (an iris shift of a tenth of the eye width corresponds to about 6°) and are exposed in the config. A frame is *on-screen* when both gaze angles are inside the gate. To avoid flicker, the gate state changes only after the new state has held for 300 ms. A missing face counts as off-screen.
 
 ### 6.4 `confusionScore`
 
@@ -104,11 +104,11 @@ McDaniel et al. (2007) coded the faces of learners using AutoTutor and found tha
 Per frame, with baseline z-scores:
 
 ```
-evidence = 0.45·max(0, z_browDown) + 0.35·max(0, z_eyeSquint) + 0.20·max(0, −z_smile) − 0.30·max(0, z_smile)
+evidence = 0.45·max(0, z_browDown) + 0.35·max(0, z_eyeSquint) + 0.20·max(0, −z_smile) − 0.50·max(0, z_smile)
 instant  = sigmoid((evidence − 1.2) / 0.35)
 ```
 
-The weights follow the ordering of the McDaniel et al. finding (brow lowering first, lid tightening second, absence of smiling third); a visible smile actively suppresses the score because AU12 was negatively associated with confusion. The 1.2 offset means roughly one baseline standard deviation of combined brow and lid activity is needed before the score rises, which suppresses resting-face noise. Frames with `eyeBlink > 0.4` hold the previous instant value, because lid closure during a blink inflates the squint coefficient.
+The weights follow the ordering of the McDaniel et al. finding (brow lowering first, lid tightening second, absence of smiling third); a visible smile actively suppresses the score (weight 0.5, enough to cancel a strong frown) because AU12 was negatively associated with confusion and is the clearest marker of delight in the same study. The 1.2 offset means roughly one baseline standard deviation of combined brow and lid activity is needed before the score rises, which suppresses resting-face noise. Frames with `eyeBlink > 0.4` hold the previous instant value, because lid closure during a blink inflates the squint coefficient.
 
 **Attention gate:** if the user is not on-screen, `instant = 0`. **Smoothing:** an exponential moving average with time constant τ = 4 s, implemented time-correctly as `α = 1 − exp(−Δt/τ)`. With τ = 4 s, a 300 ms twitch at full intensity moves the smoothed score by only about 7%, while a sustained 3-second expression reaches about 53% of its level, matching the expression timescale.
 
@@ -145,7 +145,7 @@ Each layer sits behind an interface in `src/types.ts`:
 
 The pure signal modules (`features.ts`, `calibrator.ts`, `signals.ts`, `triggerPolicy.ts`) take plain numbers and timestamps, have no DOM or network imports, and are covered by unit tests with synthetic streams.
 
-**Privacy boundary.** Only `src/llm/*` performs network requests, and it only ever receives `InterventionPayload` objects, which contain transcript text and timestamps and no sensing data. A Content-Security-Policy in `index.html` restricts `connect-src` to the LLM hosts and the model asset hosts, so even a bug elsewhere could not upload frames.
+**Privacy boundary.** Only `src/llm/*` performs network requests, and it only ever receives `InterventionPayload` objects, which contain transcript text and timestamps and no sensing data. A Content-Security-Policy in `index.html` restricts `connect-src` to the LLM hosts and the model asset hosts, so even a bug elsewhere could not upload frames. During testing this policy also blocked a usage-logging request that the MediaPipe Tasks Vision 1.2.3 bundle makes to `odml.pa.googleapis.com/v1/log`; its payload is not documented, so it is deliberately left blocked, and sensing works without it.
 
 ## 8. Data contracts
 

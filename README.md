@@ -1,32 +1,73 @@
 # Toffee Engine
 
-Core sensing, transcription and intervention engine for a real-time comprehension and attention assistant for live one-way talks (lectures, webinars, town halls). Research, design decisions, signal math, thresholds and data contracts are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
+Core sensing, transcription and intervention engine for a real-time comprehension and attention assistant for live one-way talks (lectures, webinars, town halls). The engine watches for signs of confusion or drifting attention on the device, keeps a live transcript of the talk, and shows short Clarify and Recap cards at the right moment. Research, design decisions, signal math, thresholds and data contracts are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Run locally ($0, no account needed)
+## Requirements
 
-Requirements: Node 20+ and desktop Chrome 116 or newer.
+You need Node 20 or newer and desktop Chrome or Microsoft Edge, version 135 or newer. The floating card window uses Document Picture-in-Picture (version 116 and later), and feeding shared tab audio into the browser's speech recognizer needs version 135 or later. Everything runs at $0. No account is needed, and the only optional sign-up is a free LLM API key.
+
+## Run locally
 
 ```bash
 npm install          # also copies the MediaPipe WASM runtime into public/
 npm run fetch-model  # optional: saves the face model locally (otherwise fetched from Google's model CDN)
-npm run dev          # open http://localhost:5173 in Chrome
+npm run dev          # open http://localhost:5173 in Chrome or Edge
 npm test             # unit tests: signal math, calibration, triggers, context, LLM fallback chain
 ```
+
+**On Windows (PowerShell):** PowerShell blocks `npm.ps1` by default and shows "running scripts is disabled on this system". You can type `npm.cmd` instead of `npm` (for example `npm.cmd install` and `npm.cmd run dev`). Alternatively, allow local scripts once with `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`, and then use `npm` as normal.
 
 ## Using it
 
 1. **Start sensing.** Tick the consent box, then choose *Start + calibrate (30 s)*, *Quick calibrate (5 s)* or *Skip / Use default*. During calibration, watch the talk as you normally would. *No camera* runs the engine on synthetic features from the diagnostic sliders.
-2. **Transcribe the talk.** Choose *Lecture tab / system audio* (Chrome asks which tab to share; tick *Share tab audio*) or *Microphone*, then *Start transcription*. *Local Whisper* keeps audio on the device but is slower on laptops without a good GPU.
-3. **Card generation.** Paste a free Groq API key (https://console.groq.com/keys) and optionally a free Gemini key (https://aistudio.google.com/apikey) under *Card generation settings*. Keys are stored only in this browser's `localStorage`. With no key, or when a provider fails or is rate limited, cards come from the offline extractive summariser.
-4. Click **Open card window** to get an always-on-top card window that floats over the talk. It also keeps sensing at full rate while the Toffee tab is in the background.
+2. **Transcribe the talk.** Choose a recognizer and an audio source, then press *Start transcription*. For a lecture playing in another tab, choose *Lecture tab / system audio*. The browser then asks which tab to share, and the *Also share tab audio* toggle in that dialog must be on. If no audio is shared, the app falls back to the microphone and says so in the status line.
+   - *Local Whisper (private, slower)* runs Whisper base.en on the device through Transformers.js, using WebGPU when available and WASM otherwise. It reads the shared tab audio directly, and it is the recommended choice in Edge. The first start downloads the model once, and later starts load it from the browser cache. Wait until the status line reads "listening (local webgpu)" or "listening (local wasm)". Text arrives in 5-second chunks.
+   - *Chrome speech recognition (fast)* uses the browser's built-in Web Speech recognizer. It has lower latency, but the browser usually sends the audio to its vendor's speech service. In Edge with shared tab audio it produced garbled transcripts in testing, so use Local Whisper there.
+3. **Card generation.** Paste a free Gemini API key (https://aistudio.google.com/apikey) and, if you like, a free Groq key (https://console.groq.com/keys) under *Card generation settings*. Keys are stored only in this browser's `localStorage`. You can also put them in an untracked `.env.local` file as `VITE_GEMINI_API_KEY` and `VITE_GROQ_API_KEY` (see `.env.example`). Providers are tried in this order: Groq, then Gemini, then Chrome's built-in model if ticked, then the offline extractive summariser. The offline summariser is also used when there is no key or every provider fails or is rate limited, and those cards are labelled as offline.
+4. **Open the card window.** Click **Open card window** to get an always-on-top card window that floats over the talk. It also keeps sensing at full rate while the Toffee tab is in the background.
 
 Keyboard: **D** toggles the Live Diagnostic Panel, **C** asks for a Clarify card, **R** asks for a Recap of the last minute.
 
-The panel shows live gauges and a 60-second sparkline for `confusionScore` and `driftScore`, the attention gate, every extracted feature (raw and baseline z-score), the sampling rate, manual score and feature overrides, a mock transcript box for deterministic testing, and a trigger/card log with latencies. The full structured session log is available in the browser console as `toffee.log.events`.
+The panel shows live gauges and a 60-second sparkline for `confusionScore` and `driftScore`, the attention gate, every extracted feature (raw and baseline z-score), the sampling rate, manual score and feature overrides, a mock transcript box for deterministic testing, and a trigger/card log with latencies.
+
+## Models
+
+| Part | Model | Where it runs |
+| --- | --- | --- |
+| Face sensing | MediaPipe Face Landmarker (Tasks Vision 1.2.3) | On the device (WASM, GPU when available) |
+| Transcription | Whisper base.en (`Xenova/whisper-base.en`, Transformers.js 3.8.1) or the browser's Web Speech recognizer | On the device for Whisper; usually the browser vendor's cloud for Web Speech |
+| Cards | `gemini-3.5-flash-lite` (Google AI Studio, OpenAI-compatible endpoint) and `openai/gpt-oss-20b` (Groq) | Free-tier cloud API, with an offline fallback |
+
+Every model id and threshold lives in `src/config.ts`. Hosted models get retired. If the console shows an `llm_error` with HTTP 404 saying a model is "no longer available", change the model id in the `LLM` section of `src/config.ts` to the one the error message suggests.
+
+## Checking a session from the console
+
+The full structured session log is available in the browser console as `toffee.log.events`. These one-liners are useful after a test run:
+
+```js
+// every card: type, provider, latency, title
+toffee.log.events.filter(e => e.kind === 'card').map(e => [e.card.type, e.card.provider, Math.round(e.card.latency.requestToResponseMs) + ' ms', e.card.title])
+// transcription status history (shows a fall-back to the microphone)
+toffee.log.events.filter(e => e.kind === 'stt_status').map(e => e.status + ' ' + (e.detail ?? ''))
+// LLM errors (wrong key, retired model, rate limit)
+toffee.log.events.filter(e => e.kind === 'llm_error')
+```
+
+## Troubleshooting
+
+If every card is an offline summary, the LLM providers are failing. Run the `llm_error` line above: HTTP 401 or 403 means the key is wrong, HTTP 404 means the model was retired, and HTTP 429 means the free-tier rate limit was hit, in which case the chain pauses that provider for a while and retries later.
+
+If the transcript is nonsense, run the `stt_status` line. If it mentions the microphone, the tab audio was not shared, so share the tab again with *Also share tab audio* turned on. If it does not, switch to Local Whisper.
+
+If the camera does not start, check that no other app is using the webcam and that the site has camera permission in the browser's address bar.
+
+## Status (December 2026)
+
+On Windows with Microsoft Edge, the full card loop works with Gemini, and Local Whisper transcribes a lecture shared from another tab. The confusion and drift thresholds have not yet been tuned on real faces over a full-length talk. They are in `src/config.ts`, and ARCHITECTURE.md explains each one.
 
 ## Privacy
 
-Raw video frames and facial landmarks never leave the browser. Only short transcript text slices are sent to the LLM provider you configure. A Content-Security-Policy in `index.html` restricts network access to the LLM providers and the model asset hosts.
+Raw video frames and facial landmarks never leave the browser. With Local Whisper, audio also stays on the device. With the Web Speech recognizer, the browser may send audio to its vendor's speech service. Only short transcript text slices are sent to the LLM provider you configure. A Content-Security-Policy in `index.html` restricts network access to the LLM providers and the model asset hosts. API keys are never committed, because `.env.*` and `*.local` files are ignored by git.
 
 ## Layout
 

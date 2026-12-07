@@ -96,7 +96,7 @@ export const LLM = {
   timeoutMs: 6_000,
   defaultBackoffMs: 60_000,
   groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' },
-  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite' },
 };
 
 export const STT = {

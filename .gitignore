@@ -8,3 +8,9 @@ coverage/
 .DS_Store
 public/mediapipe/
 public/models/*.task
+
+# Study data and training output (research data: keep out of git)
+sessions/
+toffee-training-output/
+toffee-*.json
+__pycache__/

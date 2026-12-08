@@ -1,5 +1,6 @@
 // Prompt templates and JSON schemas for card and summary generation.
 import { CARD_LIMITS, CONTEXT } from '../config';
+import { styleInstruction, styleLimits } from '../learning/styles';
 import type { InterventionPayload } from '../types';
 
 const fmtDur = (ms?: number) => (ms ? `${Math.round(ms / 1000)} seconds` : 'a short while');
@@ -10,7 +11,9 @@ export const SYSTEM_PROMPT =
   'Speech-to-text may contain errors; silently correct obvious mis-hearings. Return only JSON matching the schema.';
 
 export function cardPrompt(p: InterventionPayload): string {
-  const L = CARD_LIMITS[p.type];
+  const L = styleLimits(p.style, p.type);
+  const style = styleInstruction(p.style, p.type);
+  const styleLine = style ? `\n- style: ${style}` : '';
   const ctx: string[] = [];
   if (p.rollingSummary) ctx.push(`TALK SO FAR (summary):\n${p.rollingSummary}`);
   if (p.retrievedContext.length) ctx.push(`EARLIER RELATED PASSAGES:\n${p.retrievedContext.map((r) => `- ${r}`).join('\n')}`);
@@ -21,7 +24,8 @@ export function cardPrompt(p: InterventionPayload): string {
       `TASK: The listener looks confused by what was just said. Write a Clarify card.\n` +
         `- title: at most ${CARD_LIMITS.titleWords} words naming the idea being explained.\n` +
         `- bullets: 1 to ${L.bullets} plain-language bullets, each at most ${L.bulletWords} words, explaining the point simply.\n` +
-        `- terms: up to ${L.terms} jargon terms from the passage with definitions of at most ${L.termDefWords} words (empty list if none).`,
+        `- terms: up to ${L.terms} jargon terms from the passage with definitions of at most ${L.termDefWords} words (empty list if none).` +
+        styleLine,
     ].join('\n\n');
   }
   return [
@@ -30,7 +34,8 @@ export function cardPrompt(p: InterventionPayload): string {
     `TASK: The listener's attention drifted and they just came back. Write a Recap card.\n` +
       `- title: at most ${CARD_LIMITS.titleWords} words.\n` +
       `- bullets: 1 to ${L.bullets} TL;DR bullets, each at most ${L.bulletWords} words, of what they missed, in order.\n` +
-      `- terms: empty list.`,
+      `- terms: empty list.` +
+      styleLine,
   ].join('\n\n');
 }
 

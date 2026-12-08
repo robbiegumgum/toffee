@@ -15,7 +15,7 @@ export const CALIBRATION = {
   outlierSigma: 3,
   minKeepFraction: 0.4,
   sigmaFloor: {
-    browDown: 0.02, eyeSquint: 0.02, browInnerUp: 0.02, smile: 0.02, eyeBlink: 0.02,
+    browDown: 0.05, eyeSquint: 0.02, browInnerUp: 0.02, smile: 0.02, eyeBlink: 0.02,
     ear: 0.01, headYaw: 1.5, headPitch: 1.5, headRoll: 1.5, irisX: 0.02, irisY: 0.02,
   } as Record<FeatureName, number>,
 };
@@ -106,6 +106,12 @@ export const STT = {
   speechRms: 0.02,
   whisperChunkMs: 5_000,
   whisperModel: 'Xenova/whisper-base.en',
+};
+
+/** Study mode: feedback-trained card gate and wording comparison (ARCHITECTURE.md §10). */
+export const STUDY = {
+  historyMs: 60_000, // per-frame history kept for the per-trigger feature vector
+  defaultGateThreshold: 0.5, // used when a trained model file does not set its own
 };
 
 /** Population defaults used by Skip / Use Default. Head angles assume the camera above the screen. */

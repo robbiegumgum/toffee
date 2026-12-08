@@ -5,7 +5,7 @@ import { definitionalSentence, jargonCandidates, keySentences } from '../context
 import type { CardDraft, InterventionPayload, LLMProvider, LLMRequest, LLMResult } from '../types';
 import { truncateWords } from '../util/math';
 import { CARD_SCHEMA, cardPrompt, SUMMARY_SCHEMA, summaryPrompt, SYSTEM_PROMPT } from './prompts';
-import { parseJsonObject, validateCard, validateSummary } from './validate';
+import { CardValidationError, parseJsonObject, validateCard, validateSummary } from './validate';
 
 export class RateLimitError extends Error {
   constructor(message: string, public readonly retryAfterMs: number) {
@@ -35,9 +35,15 @@ function buildMessages(req: LLMRequest): { messages: { role: string; content: st
 }
 
 function toResult(req: LLMRequest, text: string, provider: string): LLMResult {
-  const obj = parseJsonObject(text);
-  if (req.kind === 'card') return { card: validateCard(obj, req.payload!.type), provider };
-  return { summary: validateSummary(obj), provider };
+  try {
+    const obj = parseJsonObject(text);
+    if (req.kind === 'card') return { card: validateCard(obj, req.payload!.type, req.payload!.style), provider };
+    return { summary: validateSummary(obj), provider };
+  } catch (e) {
+    // Keep the start of the raw reply in the error log so malformed answers can be diagnosed.
+    if (e instanceof CardValidationError) throw new CardValidationError(`${e.message}; reply began: ${text.trim().slice(0, 120)}`);
+    throw e;
+  }
 }
 
 export interface OpenAICompatibleConfig {

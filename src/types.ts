@@ -55,6 +55,15 @@ export interface SensingTelemetryFrame {
 
 export type TriggerType = 'CLARIFY' | 'RECAP';
 
+/** Card writing styles compared in the preference study (src/learning/styles.ts). */
+export type CardStyleId = 'standard' | 'concise' | 'detailed' | 'example';
+
+/** Study mode: show every card and collect ratings, or let the learned gate hide predicted-unhelpful cards. */
+export type StudyMode = 'collect' | 'gate';
+
+export type CardRating = 'up' | 'down';
+export type DismissHow = 'button' | 'timeout' | 'feedback';
+
 export interface TranscriptSegment {
   id: string;
   tStart: number;
@@ -76,6 +85,8 @@ export interface InterventionPayload {
   retrievedContext: string[];
   driftDurationMs?: number;
   scoresAtTrigger: { confusion: number; drift: number };
+  /** Writing style requested from the LLM (default 'standard'). */
+  style?: CardStyleId;
 }
 
 export interface TermDefinition {
@@ -101,7 +112,10 @@ export type LogEvent =
   | { kind: 'transcript'; t: number; segment: TranscriptSegment }
   | { kind: 'trigger'; t: number; payload: InterventionPayload }
   | { kind: 'card'; t: number; card: HelpCard }
-  | { kind: 'card_dismissed'; t: number; cardId: string; how: 'button' | 'timeout' }
+  | { kind: 'card_dismissed'; t: number; cardId: string; how: DismissHow }
+  | { kind: 'card_feedback'; t: number; cardId: string; rating: CardRating; source: 'live' | 'review' }
+  | { kind: 'gate'; t: number; triggerId: string; mode: StudyMode; p: number | null; show: boolean; style: CardStyleId }
+  | { kind: 'style_comparison'; t: number; cardId: string; shown: CardStyleId; alternative: CardStyleId; winner: 'shown' | 'alternative' | 'tie' }
   | { kind: 'stt_status'; t: number; status: string; detail?: string }
   | { kind: 'llm_error'; t: number; provider: string; error: string }
   | { kind: 'summary'; t: number; summary: string; provider: string };

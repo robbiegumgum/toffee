@@ -2,10 +2,13 @@
 // always-on-top card window, settings, and the Live Diagnostic Panel.
 import './style.css';
 import { CardView } from './cards/CardView';
-import { InterventionController } from './cards/InterventionController';
+import { InterventionController, type InterventionHooks } from './cards/InterventionController';
 import { CALIBRATION, CONTEXT } from './config';
 import { HybridContextStrategy, RawSliceContextStrategy, RollingSummary } from './context/ContextManager';
 import { ChromeBuiltInProvider, defaultCloudProviders, ProviderChain } from './llm/providers';
+import { bestStyle, gateProbability, parseModel, type ToffeeModel } from './learning/CardGate';
+import { extractGateFeatures, FrameHistory } from './learning/features';
+import { StudyRecorder } from './learning/StudyRecorder';
 import { EventLog } from './log/EventLog';
 import { SensingEngine } from './sensing/SensingEngine';
 import { MediaPipeFaceSource, OverrideFeatureSource } from './sensing/sources';
@@ -14,8 +17,9 @@ import { LocalWhisperProvider } from './transcription/LocalWhisperProvider';
 import { MockTranscriptionProvider } from './transcription/MockTranscriptionProvider';
 import { TranscriptBuffer } from './transcription/TranscriptBuffer';
 import { WebSpeechProvider } from './transcription/WebSpeechProvider';
-import type { ContextStrategy, LLMProvider, SttStatus, TranscriptionProvider, TriggerDecision } from './types';
+import type { ContextStrategy, LLMProvider, StudyMode, SttStatus, TranscriptionProvider, TriggerDecision } from './types';
 import { DiagnosticsPanel } from './ui/DiagnosticsPanel';
+import { StudyPanel } from './ui/StudyPanel';
 
 const app = document.getElementById('app')!;
 const h = (html: string) => {
@@ -48,6 +52,7 @@ const geminiKey = () => store.get('geminiKey') || env.VITE_GEMINI_API_KEY || und
 // ---------- core objects ----------
 const log = new EventLog();
 const transcript = new TranscriptBuffer();
+const history = new FrameHistory(); // last minute of telemetry, for the per-trigger feature vector
 const override = new OverrideFeatureSource();
 const video = document.createElement('video');
 video.className = 'preview';
@@ -77,7 +82,7 @@ const cardView = new CardView();
 let controller: InterventionController;
 function configureController(): void {
   const strat = strategies[store.get('contextStrategy') ?? 'hybrid'] ?? strategies.hybrid;
-  controller = new InterventionController(strat, chain, cardView, log, () => engine.now());
+  controller = new InterventionController(strat, chain, cardView, log, () => engine.now(), studyHooks);
 }
 
 const engine: SensingEngine = new SensingEngine(override, {
@@ -86,6 +91,7 @@ const engine: SensingEngine = new SensingEngine(override, {
     return transcript.wordsBetween(t - CONTEXT.clarifyMaxWindowMs, t);
   },
   onFrame: (f) => {
+    history.push(f);
     panel.update(f, `${sttStatus}${sttDetail ? ` (${sttDetail})` : ''}`);
     controller.onFrame(f);
   },
@@ -94,6 +100,7 @@ const engine: SensingEngine = new SensingEngine(override, {
     calBar.style.width = `${Math.round(p * 100)}%`;
     if (b) {
       panel.setBaseline(b);
+      recorder.setBaseline(b);
       calText.textContent =
         b.source === 'default'
           ? b.framesTotal > 0
@@ -103,6 +110,51 @@ const engine: SensingEngine = new SensingEngine(override, {
     }
   },
 });
+
+// ---------- study mode: feedback recording, learned card gate, wording style ----------
+const previousSession = StudyRecorder.loadSaved(); // read before this session overwrites it
+const recorder = new StudyRecorder(store.get('participant') ?? '', (store.get('studyMode') as StudyMode) ?? 'collect', () => engine.now());
+function loadModel(): ToffeeModel | null {
+  try {
+    const raw = store.get('model');
+    return raw ? parseModel(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+let model: ToffeeModel | null = loadModel();
+let lastCardAt: number | null = null;
+const studyHooks: InterventionHooks = {
+  beforeGenerate: (d, payload) => {
+    const t = engine.now();
+    const features = extractGateFeatures(history, d, {
+      now: t,
+      sessionStart: recorder.session.startedAtMs,
+      lastCardAt,
+      wordsLast60s: transcript.wordsBetween(t - 60_000, t),
+    });
+    const mode = recorder.session.mode;
+    // Manual requests are never gated: the user asked for them.
+    const p = !d.manual && model?.gate ? gateProbability(model.gate, features) : null;
+    const show = mode !== 'gate' || p === null || p >= model!.gate!.threshold;
+    // Collect mode always uses the standard wording so the ratings are about timing, not style.
+    const style = mode === 'gate' ? bestStyle(model?.styles, d.type) : 'standard';
+    recorder.addTrigger(d, payload, features, p, show, style);
+    log.push({ kind: 'gate', t, triggerId: payload.triggerId, mode, p, show, style });
+    return { show, style };
+  },
+  onCard: (card, _payload, replaces) => recorder.attachCard(card, replaces),
+  onShown: (cardId, t) => {
+    lastCardAt = t;
+    recorder.markShown(cardId, t);
+  },
+};
+log.onEvent((e) => {
+  if (e.kind === 'card_dismissed') recorder.dismissed(e.cardId, e.how, e.t);
+});
+cardView.onFeedback = (cardId, rating) => {
+  if (recorder.rate(cardId, rating, 'live')) log.push({ kind: 'card_feedback', t: engine.now(), cardId, rating, source: 'live' });
+};
 configureController();
 
 const mock = new MockTranscriptionProvider(() => engine.now());
@@ -149,6 +201,11 @@ async function handleTrigger(d: TriggerDecision): Promise<void> {
     `${secs(d.firedAt)} s ${d.type}${d.manual ? ' (manual)' : ''} window ${secs(d.windowStart)}–${secs(d.windowEnd)} s, conf ${d.scores.confusion.toFixed(2)}, drift ${d.scores.drift.toFixed(2)}${d.holdUntilReturn ? ', held until return' : ''}`,
   );
   const card = await controller.handle(d);
+  if (!card) {
+    const p = recorder.session.cards.at(-1)?.gateP;
+    panel.addTrigger(`   → hidden by the learned gate (p = ${p?.toFixed(2) ?? '?'})`);
+    return;
+  }
   panel.addTrigger(
     `   → card "${card.title}" via ${card.provider}${card.degraded ? ' (fallback)' : ''} in ${Math.round(card.latency.requestToResponseMs)} ms`,
   );
@@ -216,7 +273,27 @@ const settings = h(`<section class="box">
   </details>
 </section>`);
 
-app.append(header, onboarding, sttBox, settings, panel.root);
+const study = new StudyPanel({
+  recorder,
+  previous: previousSession,
+  store,
+  getModel: () => model,
+  setModel: (m) => {
+    model = m;
+    store.set('model', m ? JSON.stringify(m) : '');
+  },
+  generateAlternative: async (payload, style) => {
+    const out = await chain.generate({ kind: 'card', payload: { ...payload, style } });
+    const c = out.result.card!;
+    return { title: c.title, bullets: c.bullets, terms: c.terms, provider: out.result.provider, degraded: out.degraded };
+  },
+  onReviewRating: (cardId, rating) => log.push({ kind: 'card_feedback', t: engine.now(), cardId, rating, source: 'review' }),
+  onComparison: (c) =>
+    c.comparison &&
+    log.push({ kind: 'style_comparison', t: engine.now(), cardId: c.cardId!, shown: c.style, alternative: c.comparison.alternative, winner: c.comparison.winner }),
+});
+
+app.append(header, onboarding, sttBox, settings, study.root, panel.root);
 onboarding.querySelector('#videoSlot')!.append(video);
 const $ = <T extends HTMLElement>(root: HTMLElement, sel: string) => root.querySelector(sel) as T;
 const calBar = $<HTMLElement>(onboarding, '#calBar');
@@ -362,8 +439,12 @@ function onKey(e: KeyboardEvent): void {
   if (e.key === 'd' || e.key === 'D') panel.toggle();
   if (e.key === 'c' || e.key === 'C') engine.requestManual('CLARIFY');
   if (e.key === 'r' || e.key === 'R') engine.requestManual('RECAP');
+  if (e.key === 'y' || e.key === 'Y' || e.key === 'n' || e.key === 'N') {
+    const id = cardView.newestId(); // rate the newest visible card
+    if (id) cardView.feedback(id, e.key.toLowerCase() === 'y' ? 'up' : 'down');
+  }
 }
 window.addEventListener('keydown', onKey);
 
 // Local console access for evaluation (e.g. toffee.log.events). Nothing here is sent anywhere.
-Object.assign(window, { toffee: { engine, transcript, log, chain, summary } });
+Object.assign(window, { toffee: { engine, transcript, log, chain, summary, recorder, history } });

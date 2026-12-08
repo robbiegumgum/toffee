@@ -1,6 +1,7 @@
 // Validates and trims LLM output to the card limits so nothing oversized reaches the UI.
 import { CARD_LIMITS } from '../config';
-import type { CardDraft, TriggerType } from '../types';
+import { styleLimits } from '../learning/styles';
+import type { CardDraft, CardStyleId, TriggerType } from '../types';
 import { truncateWords } from '../util/math';
 
 export class CardValidationError extends Error {}
@@ -20,10 +21,10 @@ export function parseJsonObject(text: string): unknown {
 
 const clean = (s: unknown) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').replace(/^(?:[-•*]\s*|\d+[.)]\s+)/, '').trim() : '');
 
-export function validateCard(obj: unknown, type: TriggerType): CardDraft {
+export function validateCard(obj: unknown, type: TriggerType, style?: CardStyleId): CardDraft {
   if (!obj || typeof obj !== 'object') throw new CardValidationError('not an object');
   const o = obj as Record<string, unknown>;
-  const L = CARD_LIMITS[type];
+  const L = styleLimits(style, type);
   const title = truncateWords(clean(o.title), CARD_LIMITS.titleWords);
   const bullets = (Array.isArray(o.bullets) ? o.bullets : [])
     .map(clean)

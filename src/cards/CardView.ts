@@ -1,6 +1,6 @@
 // Minimal, dismissible help-card UI. Renders into the main page or the always-on-top PiP window.
 import { CARD_LIMITS } from '../config';
-import type { HelpCard } from '../types';
+import type { CardRating, DismissHow, HelpCard } from '../types';
 
 const CARD_CSS = `
 .toffee-cards { position: fixed; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 8px; width: min(360px, calc(100vw - 24px)); z-index: 9999; font-family: system-ui, sans-serif; }
@@ -18,14 +18,18 @@ const CARD_CSS = `
 .tcard dd::after { content: ''; display: block; }
 .tcard .meta { margin-top: 6px; font-size: 11px; color: var(--muted, #6b665e); }
 .tcard button { font: inherit; font-size: 12px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--card-line, #ccc); background: transparent; color: inherit; cursor: pointer; }
+.tcard .actions { display: flex; gap: 4px; }
+.tcard button.fb[aria-pressed='true'] { background: var(--card-line, #e8dcc6); }
 `;
 
 export class CardView {
   private doc: Document = document;
   private container!: HTMLElement;
   private timers = new Map<string, { remaining: number; started: number; handle: number | null }>();
-  onDismiss?: (cardId: string, how: 'button' | 'timeout') => void;
+  onDismiss?: (cardId: string, how: DismissHow) => void;
   onRendered?: (cardId: string) => void;
+  /** Thumbs up / down on a card ("was this a useful moment for a card?"). */
+  onFeedback?: (cardId: string, rating: CardRating) => void;
 
   constructor() {
     this.mount(document);
@@ -60,11 +64,26 @@ export class CardView {
     const kind = d.createElement('span');
     kind.className = 'kind';
     kind.textContent = card.type === 'CLARIFY' ? 'Clarify' : 'Recap';
+    const actions = d.createElement('div');
+    actions.className = 'actions';
+    const fb = (rating: CardRating, label: string, title: string) => {
+      const b = d.createElement('button');
+      b.type = 'button';
+      b.className = 'fb';
+      b.dataset.rating = rating;
+      b.textContent = label;
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.setAttribute('aria-pressed', 'false');
+      b.onclick = () => this.feedback(card.cardId, rating);
+      return b;
+    };
     const btn = d.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Dismiss';
     btn.onclick = () => this.remove(card.cardId, 'button');
-    header.append(kind, btn);
+    actions.append(fb('up', '👍', 'Useful moment for a card (Y)'), fb('down', '👎', 'Not useful: hide it (N)'), btn);
+    header.append(kind, actions);
     const h = d.createElement('h4');
     h.textContent = card.title;
     const ul = d.createElement('ul');
@@ -116,7 +135,22 @@ export class CardView {
     t.handle = window.setTimeout(() => this.remove(id, 'timeout'), Math.max(0, t.remaining));
   }
 
-  remove(id: string, how: 'button' | 'timeout'): void {
+  /** Record a rating for a visible card. Thumbs down also removes it. */
+  feedback(id: string, rating: CardRating): boolean {
+    const el = this.container.querySelector<HTMLElement>(`[data-id="${id}"]:not(.fading)`);
+    if (!el) return false;
+    el.querySelectorAll<HTMLElement>('button.fb').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.rating === rating)));
+    this.onFeedback?.(id, rating);
+    if (rating === 'down') this.remove(id, 'feedback');
+    return true;
+  }
+
+  /** The most recently shown card that is still visible. */
+  newestId(): string | null {
+    return this.container.querySelector<HTMLElement>('.tcard:not(.fading)')?.dataset.id ?? null;
+  }
+
+  remove(id: string, how: DismissHow): void {
     const t = this.timers.get(id);
     if (t?.handle) clearTimeout(t.handle);
     this.timers.delete(id);

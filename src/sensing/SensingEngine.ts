@@ -45,9 +45,17 @@ export class SensingEngine {
   }
 
   async setSource(src: FaceFeatureSource): Promise<void> {
+    const wasCalibrating = this.calibrator !== null;
+    this.calibrator = null;
     this.source.stop();
     this.source = src;
-    await src.start();
+    try {
+      await src.start();
+    } catch (e) {
+      src.stop();
+      throw e;
+    }
+    if (wasCalibrating) this.policy.activate();
   }
 
   start(): void {
@@ -59,11 +67,16 @@ export class SensingEngine {
     this.source.stop();
   }
 
-  calibrate(durationMs: number = CALIBRATION.fullDurationMs): void {
+  calibrate(durationMs: number = CALIBRATION.fullDurationMs): boolean {
+    if (this.source.kind !== 'camera') {
+      this.calibrator = null;
+      return false;
+    }
     this.calibrator = new Calibrator(durationMs);
     this.calibrator.start(this.now());
     this.policy.beginCalibration();
     this.opts.onCalibration?.(0);
+    return true;
   }
 
   useDefaultBaseline(): void {

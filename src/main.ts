@@ -131,7 +131,19 @@ setInterval(() => {
 const panel = new DiagnosticsPanel(
   {
     onUseOverrideSource: async (on) => {
-      await engine.setSource(on ? override : camera).catch((e: Error) => alertBox(`Camera error: ${e.message}`));
+      try {
+        await engine.setSource(on ? override : camera);
+        recalBtn.hidden = engine.source.kind !== 'camera';
+        if (on) {
+          calBar.style.width = '0%';
+          alertBox('Using synthetic features (camera off).');
+        }
+      } catch (e) {
+        await engine.setSource(override);
+        recalBtn.hidden = true;
+        calBar.style.width = '0%';
+        alertBox(`Camera error: ${(e as Error).message}. Using synthetic features instead.`);
+      }
     },
     onScoreOverride: (o) => (engine.scoreOverride = o),
     onMockTranscript: (text) => {
@@ -221,6 +233,7 @@ onboarding.querySelector('#videoSlot')!.append(video);
 const $ = <T extends HTMLElement>(root: HTMLElement, sel: string) => root.querySelector(sel) as T;
 const calBar = $<HTMLElement>(onboarding, '#calBar');
 const calText = $<HTMLElement>(onboarding, '#calText');
+const recalBtn = $<HTMLButtonElement>(onboarding, '#recal');
 const sttStatusEl = $<HTMLElement>(sttBox, '#sttStatus');
 const consent = $<HTMLInputElement>(onboarding, '#consent');
 const startBtns = ['#startFull', '#startQuick', '#startSkip'].map((s) => $<HTMLButtonElement>(onboarding, s));
@@ -230,19 +243,39 @@ function alertBox(msg: string): void {
   calText.textContent = msg;
 }
 
+function beginCalibration(durationMs: number): void {
+  if (engine.calibrate(durationMs)) {
+    calText.textContent = 'Calibrating… look at the talk as you normally would.';
+  } else {
+    calBar.style.width = '0%';
+    alertBox('Camera is not active; cannot calibrate on synthetic features.');
+  }
+}
+
 let started = false;
 async function startSession(mode: 'full' | 'quick' | 'skip' | 'nocam'): Promise<void> {
-  try {
-    await engine.setSource(mode === 'nocam' ? override : camera);
-  } catch (e) {
-    alertBox(`Camera unavailable (${(e as Error).message}). Using synthetic features instead.`);
+  let cameraError: string | null = null;
+  if (mode === 'nocam') {
     await engine.setSource(override);
+  } else {
+    try {
+      await engine.setSource(camera);
+    } catch (e) {
+      cameraError = (e as Error).message;
+      await engine.setSource(override);
+    }
   }
   if (!started) engine.start();
   started = true;
-  $<HTMLButtonElement>(onboarding, '#recal').hidden = false;
-  if (mode === 'full') engine.calibrate(CALIBRATION.fullDurationMs);
-  else if (mode === 'quick') engine.calibrate(CALIBRATION.quickDurationMs);
+  recalBtn.hidden = engine.source.kind !== 'camera';
+  if (cameraError) {
+    engine.useDefaultBaseline();
+    calBar.style.width = '0%';
+    alertBox(`Camera unavailable (${cameraError}). Calibration skipped — using synthetic features with default baseline.`);
+    return;
+  }
+  if (mode === 'full') beginCalibration(CALIBRATION.fullDurationMs);
+  else if (mode === 'quick') beginCalibration(CALIBRATION.quickDurationMs);
   else engine.useDefaultBaseline();
 }
 
@@ -250,7 +283,7 @@ $<HTMLButtonElement>(onboarding, '#startFull').onclick = () => startSession('ful
 $<HTMLButtonElement>(onboarding, '#startQuick').onclick = () => startSession('quick');
 $<HTMLButtonElement>(onboarding, '#startSkip').onclick = () => startSession('skip');
 $<HTMLButtonElement>(onboarding, '#startNoCam').onclick = () => startSession('nocam');
-$<HTMLButtonElement>(onboarding, '#recal').onclick = () => engine.calibrate(CALIBRATION.fullDurationMs);
+recalBtn.onclick = () => beginCalibration(CALIBRATION.fullDurationMs);
 $<HTMLButtonElement>(header, '#toggleDiag').onclick = () => panel.toggle();
 
 // ---------- transcription ----------

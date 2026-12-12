@@ -9,14 +9,59 @@ const LOCAL_MODEL = '/models/face_landmarker.task';
 const REMOTE_MODEL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
-async function modelPath(): Promise<string> {
+async function readPrefixBytes(r: Response, count: number): Promise<Uint8Array> {
+  if (r.body) {
+    const reader = r.body.getReader();
+    const out = new Uint8Array(count);
+    let offset = 0;
+    try {
+      while (offset < count) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const take = Math.min(value.length, count - offset);
+        out.set(value.subarray(0, take), offset);
+        offset += take;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    return out.subarray(0, offset);
+  }
+  return new Uint8Array(await r.arrayBuffer()).subarray(0, count);
+}
+
+/**
+ * Resolves the Face Landmarker .task URL, falling back to the CDN when no local
+ * ZIP model bundle exists (e.g. Vite's SPA fallback serving index.html with 200 OK).
+ */
+export async function resolveModelPath(
+  fetchImpl: typeof fetch = fetch,
+  localUrl: string = LOCAL_MODEL,
+  remoteUrl: string = REMOTE_MODEL,
+): Promise<string> {
   try {
-    const r = await fetch(LOCAL_MODEL, { method: 'HEAD' });
-    if (r.ok && (r.headers.get('content-length') ?? '1') !== '0') return LOCAL_MODEL;
+    const r = await fetchImpl(localUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/octet-stream', Range: 'bytes=0-3' },
+    });
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => {});
+      return remoteUrl;
+    }
+    const ct = (r.headers.get('content-type') ?? '').toLowerCase();
+    if (ct.includes('text/html') || ct.startsWith('text/') || r.headers.get('content-length') === '0') {
+      await r.body?.cancel().catch(() => {});
+      return remoteUrl;
+    }
+    // MediaPipe .task bundles are ZIP archives starting with "PK\x03\x04".
+    const head = await readPrefixBytes(r, 4);
+    if (head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) {
+      return localUrl;
+    }
   } catch {
     /* fall through */
   }
-  return REMOTE_MODEL;
+  return remoteUrl;
 }
 
 export class MediaPipeFaceSource implements FaceFeatureSource {
@@ -36,33 +81,40 @@ export class MediaPipeFaceSource implements FaceFeatureSource {
   }
 
   async start(): Promise<void> {
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 }, facingMode: 'user' },
-      audio: false,
-    });
-    this.video.srcObject = this.stream;
-    await this.video.play();
-    const fileset = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
-    const path = await modelPath();
-    const make = (delegate: 'GPU' | 'CPU') =>
-      FaceLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: path, delegate },
-        runningMode: 'VIDEO',
-        numFaces: 1,
-        outputFaceBlendshapes: true,
-        outputFacialTransformationMatrixes: true,
-      });
     try {
-      this.landmarker = await make('GPU');
-    } catch {
-      this.delegate = 'CPU';
-      this.landmarker = await make('CPU');
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 }, facingMode: 'user' },
+        audio: false,
+      });
+      this.video.srcObject = this.stream;
+      await this.video.play();
+      const fileset = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+      const path = await resolveModelPath();
+      const make = (delegate: 'GPU' | 'CPU') =>
+        FaceLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: path, delegate },
+          runningMode: 'VIDEO',
+          numFaces: 1,
+          outputFaceBlendshapes: true,
+          outputFacialTransformationMatrixes: true,
+        });
+      this.delegate = 'GPU';
+      try {
+        this.landmarker = await make('GPU');
+      } catch {
+        this.delegate = 'CPU';
+        this.landmarker = await make('CPU');
+      }
+    } catch (e) {
+      this.stop();
+      throw e;
     }
   }
 
   sample(nowMs: number): RawFeatures | null {
     const v = this.video;
-    if (!this.landmarker || v.readyState < 2) return null;
+    const track = this.stream?.getVideoTracks()[0];
+    if (!this.landmarker || !track || track.readyState !== 'live' || v.readyState < 2) return null;
     if (v.currentTime === this.lastVideoTime) return this.lastFeatures; // no new camera frame
     this.lastVideoTime = v.currentTime;
     const ts = Math.max(nowMs, this.lastTs + 1); // detectForVideo needs strictly increasing timestamps
@@ -80,6 +132,10 @@ export class MediaPipeFaceSource implements FaceFeatureSource {
 
   stop(): void {
     this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    this.video.srcObject = null;
+    this.lastVideoTime = -1;
+    this.lastFeatures = null;
     this.landmarker?.close();
     this.landmarker = null;
   }

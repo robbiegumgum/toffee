@@ -1,7 +1,9 @@
 // Fixed-rate tick loop that survives background-tab throttling by running on whichever
 // window is visible (the main tab or the always-on-top Document PiP window). ARCHITECTURE.md §1.
+const defaultHost = (): Window => (typeof window !== 'undefined' ? window : (globalThis as unknown as Window));
+
 export class VisibleWindowScheduler {
-  private host: Window = window;
+  private host: Window = defaultHost();
   private handle: number | null = null;
   private running = false;
   private ticks: number[] = [];
@@ -10,7 +12,7 @@ export class VisibleWindowScheduler {
 
   /** Route ticks through another window (e.g. the PiP window) while it is open. */
   setHost(w: Window | null): void {
-    const next = w ?? window;
+    const next = w ?? defaultHost();
     if (next === this.host) return;
     this.cancel();
     this.host = next;

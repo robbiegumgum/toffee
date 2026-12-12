@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_BASELINE, TRIGGERS } from '../src/config';
 import { Calibrator, normalize } from '../src/sensing/calibrator';
 import { eyeAspectRatio, eulerFromMatrix, type Pt } from '../src/sensing/features';
+import { SensingEngine } from '../src/sensing/SensingEngine';
 import { SignalEngine } from '../src/sensing/signals';
+import { OverrideFeatureSource, resolveModelPath } from '../src/sensing/sources';
 import { TriggerPolicy } from '../src/sensing/triggerPolicy';
-import type { RawFeatures } from '../src/types';
+import type { FaceFeatureSource, RawFeatures } from '../src/types';
 
 const B = DEFAULT_BASELINE;
 const rest = (o: Partial<RawFeatures> = {}): RawFeatures => ({
@@ -192,5 +194,83 @@ describe('trigger policy', () => {
     expect(p.manual('CLARIFY', 0, { confusion: 0, drift: 0 })?.manual).toBe(true);
     expect(p.manual('CLARIFY', 1000, { confusion: 0, drift: 0 })).toBeNull();
     expect(p.manual('CLARIFY', 6000, { confusion: 0, drift: 0 })).not.toBeNull();
+  });
+});
+
+describe('model path resolution', () => {
+  const local = '/models/face_landmarker.task';
+  const remote = 'https://example.test/face_landmarker.task';
+
+  it('falls back to remote when dev server serves SPA HTML with 200 OK', async () => {
+    const fakeFetch = (async () =>
+      new Response('<!doctype html><html><body>Toffee</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })) as unknown as typeof fetch;
+    expect(await resolveModelPath(fakeFetch, local, remote)).toBe(remote);
+  });
+
+  it('falls back to remote when local response is 200 OK non-ZIP binary', async () => {
+    const fakeFetch = (async () =>
+      new Response(new Uint8Array([0x3c, 0x21, 0x64, 0x6f]), {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      })) as unknown as typeof fetch;
+    expect(await resolveModelPath(fakeFetch, local, remote)).toBe(remote);
+  });
+
+  it('falls back to remote on 404', async () => {
+    const fakeFetch = (async () => new Response('not found', { status: 404 })) as unknown as typeof fetch;
+    expect(await resolveModelPath(fakeFetch, local, remote)).toBe(remote);
+  });
+
+  it('uses local model when response starts with ZIP magic bytes', async () => {
+    const fakeFetch = (async () =>
+      new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]), {
+        status: 206,
+        headers: { 'content-type': 'application/octet-stream' },
+      })) as unknown as typeof fetch;
+    expect(await resolveModelPath(fakeFetch, local, remote)).toBe(local);
+  });
+});
+
+describe('SensingEngine calibration guards', () => {
+  it('refuses to calibrate when using synthetic override source', () => {
+    let calCalls = 0;
+    const engine = new SensingEngine(new OverrideFeatureSource(), {
+      clarifyWords: () => 0,
+      onCalibration: () => calCalls++,
+    });
+    expect(engine.calibrate(5000)).toBe(false);
+    expect(calCalls).toBe(0);
+  });
+
+  it('stops a failing camera source and cancels calibration on source switch', async () => {
+    let stopped = false;
+    const failingCamera: FaceFeatureSource = {
+      kind: 'camera',
+      start: async () => {
+        throw new Error('model failed');
+      },
+      stop: () => {
+        stopped = true;
+      },
+      sample: () => null,
+    };
+    const okCamera: FaceFeatureSource = {
+      kind: 'camera',
+      start: async () => {},
+      stop: () => {},
+      sample: () => rest(),
+    };
+    const engine = new SensingEngine(okCamera, { clarifyWords: () => 0 });
+    expect(engine.calibrate(5000)).toBe(true);
+    expect(engine.policy.state).toBe('CALIBRATING');
+
+    await engine.setSource(new OverrideFeatureSource());
+    expect(engine.policy.state).toBe('ACTIVE');
+
+    await expect(engine.setSource(failingCamera)).rejects.toThrow('model failed');
+    expect(stopped).toBe(true);
   });
 });
